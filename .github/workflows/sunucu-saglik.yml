@@ -1,0 +1,53 @@
+# Sunucu dış denetimi (kullanıcı onayı 8 Kas 2026: "Evet, koy"). Kaynak: yol-plani deposu
+# altyapi/rh-izmir/saglik/dis-denetim.yml.ornek. 30 dakikada bir rh-izmir-01'in saglik.json'unu ve dış uçları okur;
+# düşerse GitHub iş akışı hatası e-postası gider. Açık depoda 60 gün etkinlik olmazsa GitHub zamanlanmış işi kapatır:
+# ayda bir .github/canli.txt kaydı atılır.
+name: Sunucu sağlığı
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write   # yalnız aylık canlılık kaydı
+concurrency:
+  group: sunucu-saglik
+  cancel-in-progress: true
+jobs:
+  denetim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Sunucu, rota, arama ve siteler
+        run: |
+          set -u
+          hata=0
+          al() { curl -fsS --retry 3 --retry-delay 20 --retry-all-errors -m 20 -A 'RangeHop-saglik-denetimi' "$1"; }
+          if ozet=$(al https://yol.rangehop.com/veri/saglik.json); then
+            durum=$(jq -r .durum <<<"$ozet"); uretim=$(jq -r .uretim <<<"$ozet")
+            yas=$(( $(date +%s) - $(date -d "$uretim" +%s) ))
+            echo "Sunucu: $durum, özet ${yas} sn önce, sorunlar: $(jq -r '.sorunlar|join(", ")' <<<"$ozet")" | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$durum" = iyi ] || { echo "::error::Sunucu sorun bildiriyor: $(jq -r '.sorunlar|join(", ")' <<<"$ozet")"; hata=1; }
+            [ "$yas" -lt 1200 ] || { echo "::error::Sağlık özeti ${yas} sn eski: saglik.timer çalışmıyor olabilir"; hata=1; }
+          else
+            echo "::error::saglik.json alınamadı: sunucu ya da Caddy yanıt vermiyor"; hata=1
+          fi
+          al https://yol.rangehop.com/status >/dev/null || { echo "::error::Rota ucu (/status) yanıt vermiyor"; hata=1; }
+          al 'https://yol.rangehop.com/geo/api?q=ankara&limit=1' | grep -q Feature || { echo "::error::Adres arama yanıt vermiyor"; hata=1; }
+          for u in https://rangehop.com/ https://rangehop.app/; do
+            al "$u" >/dev/null || { echo "::error::$u yanıt vermiyor"; hata=1; }
+          done
+          exit $hata
+      - name: Aylık canlılık kaydı
+        if: always() && github.event_name == 'schedule'
+        uses: actions/checkout@v4
+        with:
+          path: depo
+      - if: always() && github.event_name == 'schedule'
+        run: |
+          cd depo
+          ay=$(date -u +%Y-%m)
+          [ "$(cat .github/canli.txt 2>/dev/null)" = "$ay" ] && exit 0
+          echo "$ay" > .github/canli.txt
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .github/canli.txt && git commit -qm "Sunucu sağlığı: aylık canlılık kaydı $ay" && git push -q
