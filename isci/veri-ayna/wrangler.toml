@@ -1,0 +1,12 @@
+# yol.rangehop.com/veri/* aynası (8 Kas 2026). Kurulum: .github/workflows/veri-ayna.yml
+# Gizliler (bu depoda): CF_AYNA_TOKEN (Cloudflare "Edit Cloudflare Workers" şablonu; bölge rangehop.com, hesap kaynakları),
+# CF_HESAP (Cloudflare hesap kimliği).
+name = "rangehop-veri-ayna"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+workers_dev = false
+routes = [{ pattern = "yol.rangehop.com/veri/*", zone_name = "rangehop.com" }]
+
+[[r2_buckets]]
+binding = "KOVA"
+bucket_name = "rangehop-veri-ayna"

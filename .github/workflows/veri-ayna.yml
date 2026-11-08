@@ -1,0 +1,53 @@
+# yol.rangehop.com/veri/* aynası (isci/veri-ayna; 8 Kas 2026). Sunucu düşerse veri dosyaları R2'deki son kopyadan sunulur.
+# Neden bu depoda: yol-plani'deki işçi kurulumları Play'e yükleme yapan dallardan çalışıyor ve jetonları yalnız rangehop.app
+# bölgesine yetkili; bu depo Play'e bağlı değil.
+# Gizliler: CF_AYNA_TOKEN (Cloudflare API jetonu, "Edit Cloudflare Workers" şablonu: hesap kaynakları + bölge rangehop.com),
+# CF_HESAP (hesap kimliği). İkisi de kullanıcı tarafından GitHub arayüzünden girilir; sohbete yazılmaz.
+name: Veri aynası kur
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['isci/veri-ayna/**', '.github/workflows/veri-ayna.yml']
+permissions:
+  contents: read
+concurrency: veri-ayna
+jobs:
+  kur:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: isci/veri-ayna
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Testler
+        run: npm test
+      - name: Kur
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_AYNA_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_HESAP }}
+        run: |
+          # Gizliler girilene dek kurulum atlanır (uyarı; iş düşmez, gereksiz hata e-postası gitmez).
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::warning::CF_AYNA_TOKEN ve CF_HESAP gizlileri tanımlı değil (depo ayarları > Secrets and variables > Actions); kurulmadı"
+            echo "ATLA=1" >> "$GITHUB_ENV"; exit 0
+          fi
+          npx --yes wrangler@4 r2 bucket create rangehop-veri-ayna 2>&1 | grep -v -i "already exists" || true
+          npx --yes wrangler@4 deploy
+      - name: Sınama
+        if: env.ATLA != '1'
+        run: |
+          set -eu
+          sleep 20
+          al() { curl -fsS -m 20 -D - -o /dev/null -A 'RangeHop-ayna-sinama' "$@"; }
+          echo "1) Normal istek sunucudan gelmeli (X-Ayna yok):"; al https://yol.rangehop.com/veri/saglik.json | grep -i -E '^HTTP|x-ayna' || true
+          al https://yol.rangehop.com/veri/saglik.json | grep -qi '^x-ayna' && { echo "::error::normal istek aynadan geldi"; exit 1; }
+          sleep 5
+          echo "2) Aynadan okuma (sınama başlığı):"
+          al -H 'X-Ayna-Sina: 1' https://yol.rangehop.com/veri/saglik.json | grep -i -E '^HTTP|x-ayna'
+          al -H 'X-Ayna-Sina: 1' https://yol.rangehop.com/veri/saglik.json | grep -qi '^x-ayna: r2' || { echo "::error::aynada kopya yok"; exit 1; }
+          echo "3) Aynalanmayan uç etkilenmemeli:"; al https://yol.rangehop.com/status | head -1
